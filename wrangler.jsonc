@@ -5,7 +5,10 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2025-01-15",
 	"compatibility_flags": ["nodejs_compat"],
-	"workers_dev": true,
+	// oxjob #1782: no public workers.dev or preview URL; the proxy reaches this worker through its
+	// CONTENT_WORKER service binding, and the workers.dev URL served PDFs with no API key.
+	"workers_dev": false,
+	"preview_urls": false,
 	"observability": {
 		"enabled": true,
 		// oxjob #1685: every log line also goes to Better Stack (source cf-content-worker) through the account's
