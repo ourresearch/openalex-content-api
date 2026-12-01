@@ -93,6 +93,8 @@ function objectHeaders(
     `attachment; filename="${downloadFilename(workId, format)}"`
   );
   headers.set("X-Credits-Cost", "100");
+  // The bucket key, so a PDF sync client can look a work's file up with a free HEAD and read it from R2 (oxjob #2022).
+  headers.set("X-OpenAlex-File", obj.key);
   return headers;
 }
 
