@@ -1,4 +1,4 @@
-import type { Env, ContentRecord } from "./types";
+import type { Env, ContentRecord, ContentFormat, JatsRecord } from "./types";
 import { reportError } from "./sentry";
 
 /**
@@ -32,13 +32,30 @@ async function lookupWork(env: Env, workId: number): Promise<ContentRecord | nul
   return result;
 }
 
-const CONTENT_TYPES: Record<"pdf" | "grobid-xml", string> = {
+/**
+ * Look up a work's publisher JATS file (oxjob #2876): PMC's open-access XML, copied from NIH's
+ * public bucket into R2 as PMC<digits>.<version>.xml.gz. Only works whose licence allows reuse are indexed.
+ */
+async function lookupJats(env: Env, workId: number): Promise<JatsRecord | null> {
+  return env.JATS_INDEX.prepare("SELECT jats_key, license FROM jats_index WHERE work_id = ?")
+    .bind(workId)
+    .first<JatsRecord>();
+}
+
+const CONTENT_TYPES: Record<ContentFormat, string> = {
   pdf: "application/pdf",
   "grobid-xml": "application/xml; charset=utf-8",
+  "jats-xml": "application/xml; charset=utf-8",
 };
 
-function downloadFilename(workId: number, format: "pdf" | "grobid-xml"): string {
-  return format === "pdf" ? `W${workId}.pdf` : `W${workId}.grobid.xml`;
+const FILE_SUFFIX: Record<ContentFormat, string> = {
+  pdf: "pdf",
+  "grobid-xml": "grobid.xml",
+  "jats-xml": "jats.xml",
+};
+
+function downloadFilename(workId: number, format: ContentFormat): string {
+  return `W${workId}.${FILE_SUFFIX[format]}`;
 }
 
 /**
@@ -49,11 +66,12 @@ function downloadFilename(workId: number, format: "pdf" | "grobid-xml"): string 
  * carrying these headers MUST be built with `encodeBody: "manual"`, otherwise
  * the Workers runtime gzips the already-gzipped body a second time.
  */
-const STORED_ENCODING: Partial<Record<"pdf" | "grobid-xml", string>> = {
+const STORED_ENCODING: Partial<Record<ContentFormat, string>> = {
   "grobid-xml": "gzip",
+  "jats-xml": "gzip",
 };
 
-function bodyInit(format: "pdf" | "grobid-xml", status: number, headers: Headers): ResponseInit {
+function bodyInit(format: ContentFormat, status: number, headers: Headers): ResponseInit {
   return STORED_ENCODING[format]
     ? { status, headers, encodeBody: "manual" }
     : { status, headers };
@@ -68,7 +86,7 @@ function bodyInit(format: "pdf" | "grobid-xml", status: number, headers: Headers
 function objectHeaders(
   obj: R2Object,
   workId: number,
-  format: "pdf" | "grobid-xml"
+  format: ContentFormat
 ): Headers {
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
@@ -99,7 +117,7 @@ function objectHeaders(
 }
 
 /** The content index says the file exists but the bucket disagrees. */
-function missingObjectResponse(workId: number, format: "pdf" | "grobid-xml"): Response {
+function missingObjectResponse(workId: number, format: ContentFormat): Response {
   // ~160 a day (oxjob #1685): a real data fault (D1 never clears removed content), so it goes to Sentry too.
   reportError(new Error(`content index points at a ${format} missing from storage`), {
     site: "missing_object", extra: { work_id: `W${workId}`, format },
@@ -119,6 +137,8 @@ function missingObjectResponse(workId: number, format: "pdf" | "grobid-xml"): Re
  * GET /works/{work_id}.pdf → stream the PDF from R2
  * GET /works/{work_id}.grobid-xml → stream the Grobid TEI XML from R2
  *   (stored gzipped; served as application/xml + Content-Encoding: gzip)
+ * GET /works/{work_id}.jats-xml → stream the publisher's JATS XML from R2 (oxjob #2876; stored gzipped like
+ *   the TEI; its own index, so a work with JATS but no PDF still has it; the licence in X-OpenAlex-License)
  *
  * Files are served directly from the R2 bindings rather than via a 302 to a
  * presigned *.r2.cloudflarestorage.com URL. The cross-host redirect broke
@@ -132,7 +152,7 @@ export async function handleSingleWork(
   request: Request,
   env: Env,
   workIdRaw: string,
-  format: "pdf" | "grobid-xml"
+  format: ContentFormat
 ): Promise<Response> {
   // Parse work ID
   const workId = parseWorkId(workIdRaw);
@@ -143,29 +163,45 @@ export async function handleSingleWork(
     );
   }
 
-  // Look up in D1
-  const record = await lookupWork(env, workId);
-  if (!record) {
-    return Response.json(
-      { error: "Work not found in content index", work_id: `W${workId}` },
-      { status: 404, headers: { "X-Credits-Cost": "0" } }
-    );
-  }
+  let bucket: R2Bucket;
+  let key: string;
+  let license: string | null = null;
+  if (format === "jats-xml") {
+    const jats = await lookupJats(env, workId);
+    if (!jats) {
+      return Response.json(
+        { error: `No ${format} available for this work`, work_id: `W${workId}` },
+        { status: 404, headers: { "X-Credits-Cost": "0" } }
+      );
+    }
+    bucket = env.JATS_XML;
+    key = jats.jats_key;
+    license = jats.license;
+  } else {
+    // Look up in D1
+    const record = await lookupWork(env, workId);
+    if (!record) {
+      return Response.json(
+        { error: "Work not found in content index", work_id: `W${workId}` },
+        { status: 404, headers: { "X-Credits-Cost": "0" } }
+      );
+    }
 
-  // Check if requested format is available
-  const uuid = format === "pdf" ? record.pdf_uuid : record.grobid_uuid;
-  if (!uuid) {
-    return Response.json(
-      {
-        error: `No ${format} available for this work`,
-        work_id: `W${workId}`,
-      },
-      { status: 404, headers: { "X-Credits-Cost": "0" } }
-    );
-  }
+    // Check if requested format is available
+    const uuid = format === "pdf" ? record.pdf_uuid : record.grobid_uuid;
+    if (!uuid) {
+      return Response.json(
+        {
+          error: `No ${format} available for this work`,
+          work_id: `W${workId}`,
+        },
+        { status: 404, headers: { "X-Credits-Cost": "0" } }
+      );
+    }
 
-  const bucket = format === "pdf" ? env.PDFS : env.GROBID_XML;
-  const key = format === "pdf" ? `${uuid}.pdf` : `${uuid}.xml.gz`;
+    bucket = format === "pdf" ? env.PDFS : env.GROBID_XML;
+    key = format === "pdf" ? `${uuid}.pdf` : `${uuid}.xml.gz`;
+  }
 
   if (request.method === "HEAD") {
     const head = await bucket.head(key);
@@ -173,6 +209,7 @@ export async function handleSingleWork(
       return missingObjectResponse(workId, format);
     }
     const headers = objectHeaders(head, workId, format);
+    if (license) headers.set("X-OpenAlex-License", license);
     headers.set("Content-Length", head.size.toString());
     return new Response(null, { status: 200, headers });
   }
@@ -199,6 +236,7 @@ export async function handleSingleWork(
   }
 
   const headers = objectHeaders(obj, workId, format);
+  if (license) headers.set("X-OpenAlex-License", license);
 
   if (rangeRequested && obj.range) {
     const offset =
