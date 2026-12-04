@@ -28,11 +28,6 @@
 		{
 			"binding": "GROBID_XML",
 			"bucket_name": "openalex-grobid-xml"
-		},
-		{
-			// oxjob #2876: publisher JATS from PMC's open-access subset, PMC<digits>.<version>.xml.gz
-			"binding": "JATS_XML",
-			"bucket_name": "openalex-jats-xml"
 		}
 	],
 	"d1_databases": [
@@ -40,13 +35,6 @@
 			"binding": "CONTENT_INDEX",
 			"database_name": "openalex-content-index",
 			"database_id": "c2e1cc17-1810-400b-a7c8-c5103ab366de"
-		},
-		{
-			// oxjob #2876: work_id -> JATS key and licence, filled by walden's Sync JATS Index to D1. Its own
-			// database: CONTENT_INDEX is near D1's 10 GB cap, and this sync never loads the PDF lookups.
-			"binding": "JATS_INDEX",
-			"database_name": "openalex-jats-index",
-			"database_id": "39428aec-3f08-41f5-b363-8d3139899410"
 		}
 	]
 }

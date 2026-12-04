@@ -1,4 +1,4 @@
-import type { Env, ContentFormat } from "./types";
+import type { Env } from "./types";
 import { handleSingleWork } from "./singleWork";
 import { handleChangefile } from "./changefiles";
 import { withErrorReporting } from "./sentry";
@@ -16,11 +16,11 @@ const handler = {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // Route: GET /works/{work_id}.pdf, .grobid-xml or .jats-xml
-    const match = path.match(/^\/works\/([^.]+)\.(pdf|grobid-xml|jats-xml)$/);
+    // Route: GET /works/{work_id}.pdf or .grobid-xml
+    const match = path.match(/^\/works\/([^.]+)\.(pdf|grobid-xml)$/);
     if (match) {
       const workId = match[1];
-      const format = match[2] as ContentFormat;
+      const format = match[2] as "pdf" | "grobid-xml";
       return handleSingleWork(request, env, workId, format);
     }
 
@@ -60,11 +60,11 @@ const handler = {
     if (path === "/" || path === "") {
       return Response.json({
         name: "OpenAlex Content",
-        description: "Download PDFs, TEI XML, publisher JATS XML, and daily change files for OpenAlex",
+        description: "Download PDFs, TEI XML, and daily change files for OpenAlex",
         endpoints: {
           works: {
             usage: "content.openalex.org/works/{work_id}.{format}",
-            formats: ["pdf", "grobid-xml", "jats-xml"],
+            formats: ["pdf", "grobid-xml"],
             note: "Omitting the extension defaults to .pdf",
             example: "content.openalex.org/works/W3038568908.pdf",
             credits: 100,
